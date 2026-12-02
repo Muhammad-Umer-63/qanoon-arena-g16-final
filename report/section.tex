@@ -1,0 +1,125 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx,booktabs,graphicx,xcolor,enumitem}
+\usepackage[hidelinks]{hyperref}
+\setlength{\parskip}{3pt}
+\setlength{\intextsep}{7pt}
+\setlength{\emergencystretch}{2em}
+\newcommand{\groupid}{G16}
+\newcommand{\memtype}{M1 R1 summary memory}
+\newcommand{\traintype}{A2 QLoRA SFT and DPO}
+\newcommand{\members}{Group G16}
+\title{QanoonArena: \memtype{} with \traintype{}}
+\author{\members}
+\date{AI-4016 Agentic AI, Fall 2026, FAST-NUCES Islamabad}
+
+\begin{document}
+\input{effect_values}
+\maketitle
+\vspace{-1em}
+\section{Method}
+\label{sec:\groupid-method}
+\subsection{Memory}
+The fixed LangGraph pipeline reads memory, retrieves using BM25, generates an answer, checks citations, and writes memory. M0 keeps a two-turn window. M1 R1 holds at most 12 notes of at most 1,000 characters each and tracks exact source IDs per session. A reset clears both. After every checked answer, the same backend rewrites the prior notes using the new user message, prioritizing corrections, exact dates and versions, and attributed uncertainty. It sees assistant prose only for a parsed, non-abstaining answer with nonempty eligible citations. A new ID must be cited in the checked answer with a complete document header in the actual prompt. Retrieved document bodies stay in graph state.
+
+The rewrite rejects invented and unseen-version IDs, and normalizes the exact \texttt{[exact-id: TPA-70]} wrapper after checking provenance. On errors it keeps prior notes and prepends the latest user wording when it fits, an abstention marker when applicable, and eligible sources. Reads try whole notes in priority order within 768 tokens and return only provenanced IDs bracketed in the chosen text. M1 supplies no retrieval hint. Even a successful rewrite may lose a fact or overstate its certainty.
+
+\subsection{Training}
+A0 runs the fixed Qwen3-4B-Instruct-2507 model using 4-bit HF inference without an adapter. Colab QLoRA SFT used 1,851 training examples in the bot's prompt format, a reported passing leakage check, seed 13, two epochs and 464 updates. The setup used rank 16, alpha 32, dropout 0.05, learning rate \(2\times10^{-4}\), 2,048 tokens and 14 warmup steps. Logged SFT took 224.4 minutes with mean loss 0.20034.
+
+DPO used 1,851 pairs. The starter produces rejected answers with a wrong citation or unsupported answer. The frozen SFT adapter supplied precomputed reference scores. DPO used one epoch, \(\beta=0.1\), learning rate \(5\times10^{-5}\), batch size 1, accumulation 8, a 1,792-token prompt cap and a 2,048-token sequence cap. Preprocessing preserved prompt suffixes and complete responses. Earlier T4 attempts hit VRAM and TRL offloading failures. The completed run used PyTorch \texttt{save\_on\_cpu} with TRL activation offloading disabled. It logged 232 updates, 361.1 minutes and mean loss 0.01179. Training was on Colab, with a T4 reported in the handoff. The model card records the policy hash and Drive path.
+
+\subsection{Citation monitor}
+The monitor checks structured and bracketed prose citations, strips chunk suffixes, and requires the exact corpus ID, including any version, in the graph allowlist. An ungrounded ID causes an abstention with citations cleared. The graph may allow a retrieved hit that the prompt omitted. ID eligibility leaves substantive support and date applicability for separate review.
+
+\newpage
+\section{Results}
+\label{sec:\groupid-results}
+All 12 dev runs contain 100 sessions, 241 predictions and 100 scored turns each. Table~\ref{tab:\groupid-main} applies the fixed summarizer with a shared M0+A0 token denominator. The 95\% score intervals use 1,000 paired conversation resamples across the fixed seeds 13, 42 and 2026. The intervals reflect uncertainty over conversations given those seeds. Manifest means are 55.31, 59.80, 46.49 and 48.23 in table order.
+
+\begin{table}[!h]
+\centering\small
+\caption{Dev means over three seeds. Brackets show 95\% score intervals.}
+\label{tab:\groupid-main}
+\begin{tabular}{lcccccr}
+\toprule
+Version & Score & Accuracy & Citation F1 & Abstain F1 & Memory recall & Tokens/turn \\
+\midrule
+M0+A0 & 55.29 [47.88,61.76] & 0.57 & 0.49 & 0.52 & 0.17 & 1692 \\
+R1 M1+A0 & 59.80 [53.05,66.54] & 0.58 & 0.61 & 0.63 & 0.19 & 1615 \\
+M0+A2 & 46.49 [40.06,52.99] & 0.45 & 0.40 & 0.49 & 0.02 & 1612 \\
+R1 M1+A2 & 48.23 [41.44,54.75] & 0.47 & 0.41 & 0.51 & 0.06 & 1548 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Effects.} The paired memory effect was \EffectMemory{} points, the adapter effect \EffectAdapter{}, and the interaction \EffectInteraction{}. Both A2 arms scored below their corresponding A0 arms and had lower citation F1 and memory recall. The interaction interval spans zero. A0 ran on Windows with an RTX 5060 Laptop GPU (torch 2.9.1+cu128). A2 ran on Colab and its archived test environment lists torch 2.14.1+cu130. The observed differences do not isolate training from the runtime environment or measure hardware-normalized speed.
+
+\begin{table}[!h]
+\centering\small
+\caption{Memory revision at the fixed 768-token budget. Scores are manifest means.}
+\label{tab:\groupid-ablation}
+\begin{tabular}{lccc}
+\toprule
+Setting & Score & Memory recall & Tokens/turn \\
+\midrule
+Frozen original M1+A0 & 56.93 & 0.17 & 1622 \\
+R1 M1+A0 & 59.80 & 0.19 & 1615 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The original M1 scores (55.12, 59.29, 56.39) are historical. R1 changes source formatting and verified wrapper normalization. No memory-budget ablation was run.
+
+\begin{table}[!h]
+\centering\small
+\caption{Mean of per-seed latency percentiles and shared training cost.}
+\label{tab:\groupid-cost}
+\begin{tabular}{lccc}
+\toprule
+Version & Latency p50 (ms) & Latency p95 (ms) & Training GPU-hours \\
+\midrule
+M0+A0 & 5,660 & 13,475 & 0 \\
+R1 M1+A0 & 15,088 & 28,597 & 0 \\
+M0+A2 & 8,789 & 17,546 & 9.76 shared \\
+R1 M1+A2 & 19,388 & 37,666 & 9.76 shared \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A2 shares 9.76 GPU-hours by elapsed SFT and DPO trainer time, plus 1.79 hours of separately logged reference scoring. Failed attempts are excluded. Official answer-token efficiency omits summary generation. On scored turns, logged rewrites add about 465 tokens for R1 M1+A0 and 344 for R1 M1+A2. Whole-turn latency includes rewrites. Across 723 dev turns per arm, the monitor blocked 44, 12, 199, and 238 turns in table order. The official scored-turn ungrounded rate is zero after blocking. The accompanying static dashboard shows both views.
+
+\newpage
+\section{Analysis}
+\label{sec:\groupid-analysis}
+\begin{table}[!h]
+\centering\small
+\caption{Primary draft labels from 60 frozen A0 failures. Human review pending.}
+\label{tab:\groupid-errors}
+\begin{tabular}{lcccccccc}
+\toprule
+Version & E1 & E2 & E3 & E4 & E5 & E6 & E7 & E8 \\
+\midrule
+M0+A0 & 7 & 0 & 3 & 0 & 7 & 3 & 9 & 1 \\
+Original M1+A0 & 10 & 0 & 0 & 2 & 6 & 3 & 9 & 0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Correction retained.} In the R1 seed-13 diagnostic, \texttt{G16-DIAG-CORRECTION} turn 1 wrote the tentative date 4 May 2021 with no citations. Turn 2 read that value and wrote a correction to 7 May 2021, explicitly superseding the earlier date. Turn 3 read the correction and preserved uncertainty about Section 12. Its answer used the corrected date and cited \texttt{SHC-105154}. The rewrite dropped the user's previously supplied name. The turn-3 trace ID starts \texttt{17734506f9}.
+
+\paragraph{Eligible evidence can still be ignored.} R1 seed-13 diagnostic \texttt{DEV-T3-0041} wrote \texttt{[PPC-86]} after turn 1. After intervening turns, turn 5 read \texttt{PPC-86} but answered Section 390, cited \texttt{PPC-390} and \texttt{SHC-122208}, and wrote about a different issue. The reference expects Section 86. The turn-5 trace ID starts \texttt{f31fd27f93}. In the separately audited original M1 runs, the official keyword check matched \texttt{86} inside \texttt{1860} and marked such answers correct despite zero citation recall.
+
+\section{Limitations and ethics}
+This course prototype is unsuitable for legal advice. Valid IDs do not establish legal support. The training recovery fingerprint \texttt{d0dd00a6e0453956} differs from the completed DPO record's \texttt{a85f9668e2a3c3ce}. Dataset identity remains unresolved. Training compatibility and failed attempts are documented in the deviations. No teammate evaluations were performed.
+
+Secret artifacts validate for M0+A0 seed 13, M0+A2 seeds 13/42/2026 and R1 M1+A2 seed 13, each with 371 sessions and 931 predictions. M0+A0 lacks seeds 42 and 2026. R1 M1+A0 seed 13 was interrupted and the other two seeds lack final artifacts. R1 M1+A2 seed 42 is partial and seed 2026 is absent. The local M0+A0 launcher lost the child exit code. Artifact validation and the original failure record are preserved. The secret input has no gold answers, so correctness is unscored.
+
+\begin{center}
+\includegraphics[width=.70\linewidth]{training_loss.png}\\[-2pt]
+{\footnotesize Logged interval losses. SFT and DPO use separate axes.}
+\end{center}
+\section*{Contributions}
+Individual names and contribution statements were unavailable for verification at packaging.
+\end{document}
